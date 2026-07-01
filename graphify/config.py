@@ -16,4 +16,22 @@ def load_env() -> None:
     silently overridden by a stray .env file. A no-op, not an error, when no
     .env file is found.
     """
-    load_dotenv(Path.cwd() / ".env")
+    # Implement upward-search: walk from cwd to root, looking for .env.
+    # python-dotenv's find_dotenv() uses the call stack to determine starting
+    # directory, which doesn't work reliably in all contexts (pytest, stdin, etc.).
+    # Instead, we manually walk up from the current working directory.
+    current = Path.cwd()
+    while True:
+        dotenv_path = current / ".env"
+        if dotenv_path.exists():
+            load_dotenv(dotenv_path)
+            return
+        # Move to parent directory
+        parent = current.parent
+        if parent == current:
+            # Reached filesystem root without finding .env
+            break
+        current = parent
+
+    # No .env file found anywhere; load_dotenv(None) is a no-op per python-dotenv
+    load_dotenv()
