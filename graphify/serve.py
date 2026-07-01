@@ -1,6 +1,7 @@
 # MCP stdio server - exposes graph query tools to Claude and other agents
 from __future__ import annotations
 import json
+import os
 import sys
 from pathlib import Path
 import networkx as nx
@@ -38,6 +39,35 @@ def _communities_from_graph(G: nx.Graph) -> dict[int, list[str]]:
         if cid is not None:
             communities.setdefault(int(cid), []).append(node_id)
     return communities
+
+
+class _ESReloader:
+    """Wraps an ElasticGraphStore-like object with cheap-poll-then-reload
+    semantics: checks the store's meta_updated_at() marker before paying the
+    cost of a full load(). Used by _build_server when GRAPHIFY_BACKEND is
+    elasticsearch, in place of the file backend's mtime-based _maybe_reload.
+    """
+
+    def __init__(self, store) -> None:
+        self._store = store
+        self._last_seen_updated_at: str | None = None
+        self._graph = None
+        self.maybe_refresh()
+
+    def current_graph(self):
+        return self._graph
+
+    def maybe_refresh(self) -> bool:
+        current = self._store.meta_updated_at()
+        if current == self._last_seen_updated_at and self._graph is not None:
+            return False
+        self._graph = self._store.load()
+        self._last_seen_updated_at = current
+        return True
+
+
+def _make_es_reloader(store) -> _ESReloader:
+    return _ESReloader(store)
 
 
 _CONTEXT_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -268,14 +298,13 @@ def _query_graph_text(
     G: nx.Graph,
     question: str,
     *,
+    text_search,
     mode: str = "bfs",
     depth: int = 3,
     token_budget: int = 2000,
     context_filters: list[str] | None = None,
 ) -> str:
-    terms = _query_terms(question)
-    scored = _score_nodes(G, terms)
-    start_nodes = _pick_seeds(scored)
+    start_nodes = text_search.search(question, top_k=3)
     if not start_nodes:
         return "No matching nodes found."
     resolved_filters, filter_source = _resolve_context_filters(question, context_filters)
@@ -354,26 +383,58 @@ def _build_server(graph_path: str):
     except ImportError as e:
         raise ImportError('mcp not installed. Run: pip install "graphifyy[mcp]"') from e
 
-    G = _load_graph(graph_path)
-    communities = _communities_from_graph(G)
-    # Build the trigram query index eagerly so the first query doesn't pay the
-    # one-time build (a few seconds on a large graph). serve exists to answer
-    # queries, so absorbing the cost at startup beats spiking a random first
-    # request; it's cached on G.graph, so queries just reuse it.
-    _get_trigram_index(G)
+    from graphify.backends.select import get_backend
 
-    # Hot-reload state: mtime+size key lets us detect graph.json changes without
-    # polling. Initialised from the file stat at startup so the first tool call
-    # never triggers a redundant reload.
+    store, make_text_search = get_backend(graph_path)
+    is_es_backend = store.__class__.__name__ == "ElasticGraphStore"
+
+    if is_es_backend:
+        _es_reloader = _make_es_reloader(store)
+        G = _es_reloader.current_graph()
+    else:
+        G = store.load()
+        _es_reloader = None
+
+    communities = _communities_from_graph(G)
+    text_search = make_text_search(G)
+    if not is_es_backend:
+        # Build the trigram query index eagerly so the first query doesn't pay
+        # the one-time build (a few seconds on a large graph). serve exists to
+        # answer queries, so absorbing the cost at startup beats spiking a
+        # random first request; it's cached on G.graph, so queries just reuse
+        # it. Meaningless for the ES backend, since ElasticTextSearch queries
+        # ES directly and never builds a trigram index.
+        _get_trigram_index(G)  # eager-build the file backend's index at startup (unchanged from before this task)
+
     _reload_lock = threading.Lock()
-    try:
-        _s = Path(graph_path).stat()
-        _reload_state: dict = {"mtime_ns": _s.st_mtime_ns, "size": _s.st_size}
-    except FileNotFoundError:
-        _reload_state = {"mtime_ns": 0, "size": -1}
+    if is_es_backend:
+        poll_interval = float(os.environ.get("GRAPHIFY_ES_POLL_INTERVAL", "60"))
+
+        def _background_poll() -> None:
+            import time as _time
+            while True:
+                _time.sleep(poll_interval)
+                with _reload_lock:
+                    _es_reloader.maybe_refresh()
+
+        threading.Thread(target=_background_poll, daemon=True).start()
+    else:
+        try:
+            _s = Path(graph_path).stat()
+            _reload_state: dict = {"mtime_ns": _s.st_mtime_ns, "size": _s.st_size}
+        except FileNotFoundError:
+            _reload_state = {"mtime_ns": 0, "size": -1}
 
     def _maybe_reload() -> None:
-        nonlocal G, communities
+        nonlocal G, communities, text_search
+        if is_es_backend:
+            with _reload_lock:
+                new_G = _es_reloader.current_graph()
+                if new_G is not G:
+                    G = new_G
+                    communities = _communities_from_graph(G)
+                    text_search = make_text_search(G)  # rebuild against the fresh graph — ElasticTextSearch itself is graph-independent (it queries ES directly) but this keeps the call symmetric with the file backend below
+            return
         try:
             s = Path(graph_path).stat()
             key = (s.st_mtime_ns, s.st_size)
@@ -397,6 +458,7 @@ def _build_server(graph_path: str):
             # post-reload query is fast too (same rationale as startup)
             G = new_G
             communities = _communities_from_graph(new_G)
+            text_search = make_text_search(G)
             _reload_state["mtime_ns"], _reload_state["size"] = key
 
     server = Server("graphify")
@@ -537,6 +599,7 @@ def _build_server(graph_path: str):
         result = _query_graph_text(
             G,
             question,
+            text_search=text_search,
             mode=mode,
             depth=depth,
             token_budget=budget,
@@ -574,7 +637,7 @@ def _build_server(graph_path: str):
     def _tool_get_neighbors(arguments: dict) -> str:
         label = arguments["label"].lower()
         rel_filter = arguments.get("relation_filter", "").lower()
-        matches = _find_node(G, label)
+        matches = text_search.find_node(label)
         if not matches:
             return f"No node matching '{label}' found."
         nid = matches[0]
@@ -635,30 +698,19 @@ def _build_server(graph_path: str):
         )
 
     def _tool_shortest_path(arguments: dict) -> str:
-        src_scored = _score_nodes(G, [t.lower() for t in arguments["source"].split()])
-        tgt_scored = _score_nodes(G, [t.lower() for t in arguments["target"].split()])
-        if not src_scored:
+        src_matches = text_search.search(arguments["source"], top_k=2)
+        tgt_matches = text_search.search(arguments["target"], top_k=2)
+        if not src_matches:
             return f"No node matching source '{arguments['source']}' found."
-        if not tgt_scored:
+        if not tgt_matches:
             return f"No node matching target '{arguments['target']}' found."
-        src_nid, tgt_nid = src_scored[0][1], tgt_scored[0][1]
-        # Ambiguity guard: when both queries resolve to the same node, the
-        # shortest path is trivially zero hops, which is almost never what the
-        # caller wanted (see bug #828).
+        src_nid, tgt_nid = src_matches[0], tgt_matches[0]
         if src_nid == tgt_nid:
             return (
                 f"'{arguments['source']}' and '{arguments['target']}' both resolved to "
                 f"the same node '{src_nid}'. Use a more specific label or the exact node ID."
             )
         warnings: list[str] = []
-        for name, scored in (("source", src_scored), ("target", tgt_scored)):
-            if len(scored) >= 2:
-                top, runner = scored[0][0], scored[1][0]
-                if top > 0 and (top - runner) / top < 0.10:
-                    warnings.append(
-                        f"warning: {name} match was ambiguous "
-                        f"(top score {top:g}, runner-up {runner:g})"
-                    )
         max_hops = int(arguments.get("max_hops", 8))
         try:
             # Use undirected view for path-finding (works regardless of query src/tgt order)

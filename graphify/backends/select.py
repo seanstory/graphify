@@ -10,24 +10,38 @@ from graphify.backends.base import GraphStore, TextSearch
 from graphify.backends.file_backend import FileGraphStore, TrigramTextSearch
 
 
-def get_backend(graph_path: str) -> tuple[GraphStore, "TextSearchFactory"]:
+def get_backend(graph_path: str):
     """Return (GraphStore, TextSearch-producing-callable) for the configured backend.
 
-    TextSearch needs a loaded nx.Graph to construct (it indexes over it), so
-    the second element is a callable `make_text_search(graph) -> TextSearch`
-    rather than a ready instance — the caller loads the graph via the
-    GraphStore first, then builds the TextSearch from that graph.
+    TextSearch needs a loaded nx.Graph (file backend) or just a repo_tag +
+    client (ES backend) to construct — the second element is always a
+    zero-or-one-arg callable the caller invokes appropriately per backend;
+    for the file backend it's `make_text_search(graph)`, for the ES backend
+    it's already a ready ElasticTextSearch instance (constructing it needs
+    no graph, only the shared client/index/repo_tag already known to the
+    store) wrapped in a callable that ignores its argument for interface
+    symmetry with the file backend's factory.
     """
     backend = os.environ.get("GRAPHIFY_BACKEND", "").strip().lower()
+
     if backend == "elasticsearch":
-        raise RuntimeError(
-            "GRAPHIFY_BACKEND=elasticsearch is not yet available in this build. "
-            "Unset GRAPHIFY_BACKEND to use the local file backend."
-        )
+        from graphify.backends.elasticsearch.client import build_client
+        from graphify.backends.elasticsearch.repo_tag import derive_repo_tag
+        from graphify.backends.elasticsearch.search import ElasticTextSearch
+        from graphify.backends.elasticsearch.store import ElasticGraphStore
+
+        index_prefix = os.environ.get("GRAPHIFY_ES_INDEX_PREFIX", "graphify")
+        repo_tag = derive_repo_tag()
+        client = build_client()
+        store = ElasticGraphStore(client, index_prefix, repo_tag)
+        search = ElasticTextSearch(client, store._nodes_index, repo_tag)
+        return store, (lambda _graph: search)
+
     if backend and backend != "file":
         raise RuntimeError(
             f"Unknown GRAPHIFY_BACKEND={backend!r}. Supported values: "
             "'elasticsearch', or unset/'file' for the local graph.json backend."
         )
+
     store = FileGraphStore(graph_path)
     return store, TrigramTextSearch

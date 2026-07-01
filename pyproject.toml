@@ -126,6 +126,7 @@ norecursedirs = [
     "worked", "llm-stack-corpus", "llm-stack-demo", "product-site",
     "scripts", "ebook", ".github", "dist", "build",
 ]
+markers = ["integration: requires a live Elasticsearch connection"]
 
 [tool.bandit]
 skips = ["B404"]

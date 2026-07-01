@@ -4,6 +4,7 @@ import pytest
 import networkx as nx
 from networkx.readwrite import json_graph
 
+from graphify.backends.file_backend import TrigramTextSearch
 from graphify.serve import (
     _communities_from_graph,
     _score_nodes,
@@ -287,7 +288,7 @@ def test_query_terms_filters_only_short_english_terms(monkeypatch):
 def test_query_graph_text_keeps_short_non_english_terms():
     G = nx.Graph()
     G.add_node("frontend", label="前端", source_file="docs/前端.md", source_location="L1", community=0)
-    text = _query_graph_text(G, "前端", mode="bfs", depth=1)
+    text = _query_graph_text(G, "前端", text_search=TrigramTextSearch(G), mode="bfs", depth=1)
     assert "No matching nodes found." not in text
     assert "NODE 前端" in text
 
@@ -429,7 +430,7 @@ def test_subgraph_to_text_no_overlay_is_unchanged():
 
 def test_query_graph_text_explicit_context_filter_changes_traversal():
     G = _make_graph()
-    text = _query_graph_text(G, "extract", mode="bfs", depth=2, token_budget=2000, context_filters=["call"])
+    text = _query_graph_text(G, "extract", text_search=TrigramTextSearch(G), mode="bfs", depth=2, token_budget=2000, context_filters=["call"])
     assert "Context: call (explicit)" in text
     assert "cluster" in text
     assert "build" not in text
@@ -437,7 +438,7 @@ def test_query_graph_text_explicit_context_filter_changes_traversal():
 
 def test_query_graph_text_heuristic_context_filter_changes_traversal():
     G = _make_graph()
-    text = _query_graph_text(G, "who calls extract", mode="bfs", depth=2, token_budget=2000)
+    text = _query_graph_text(G, "who calls extract", text_search=TrigramTextSearch(G), mode="bfs", depth=2, token_budget=2000)
     assert "Context: call (heuristic)" in text
     assert "cluster" in text
     assert "build" not in text
@@ -650,7 +651,7 @@ def test_query_seeds_from_identifier_not_noise():
     """'FooBarService error handling' should expand from FooBarService,
     not from error-handler nodes, so ServiceClient appears in results."""
     G = _make_noisy_graph()
-    text = _query_graph_text(G, "FooBarService error handling", mode="bfs", depth=2)
+    text = _query_graph_text(G, "FooBarService error handling", text_search=TrigramTextSearch(G), mode="bfs", depth=2)
     assert "FooBarService" in text
     assert "ServiceClient" in text
 
@@ -666,7 +667,7 @@ def test_query_graph_text_parameter_type_context_filter_changes_traversal():
     graph.add_edge("process", "payload", relation="references", context="parameter_type", confidence="EXTRACTED")
     graph.add_edge("process", "other", relation="calls", context="call", confidence="EXTRACTED")
 
-    text = _query_graph_text(graph, "who accepts Payload", context_filters=["parameter_type"])
+    text = _query_graph_text(graph, "who accepts Payload", text_search=TrigramTextSearch(graph), context_filters=["parameter_type"])
 
     assert "parameter_type" in text
     assert "Payload" in text
@@ -753,7 +754,7 @@ def test_query_text_chinese_finds_routing_nodes():
     G.add_node("parent", label="页面路由规范", source_file="doc.md", source_location="L1", community=0)
     G.add_node("child", label="路由桥接核对表", source_file="doc.md", source_location="L10", community=0)
     G.add_edge("parent", "child", relation="contains", confidence="EXTRACTED")
-    text = _query_graph_text(G, "页面路由", mode="bfs", depth=2)
+    text = _query_graph_text(G, "页面路由", text_search=TrigramTextSearch(G), mode="bfs", depth=2)
     assert "No matching nodes found." not in text
     assert "路由" in text
 

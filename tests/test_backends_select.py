@@ -12,8 +12,16 @@ def test_defaults_to_file_backend_when_unset(tmp_path, monkeypatch):
     assert isinstance(store, FileGraphStore)
 
 
-def test_elasticsearch_backend_not_yet_available_raises_clear_error(tmp_path, monkeypatch):
+@pytest.mark.integration
+def test_elasticsearch_backend_constructs_when_configured(tmp_path, monkeypatch):
     monkeypatch.setenv("GRAPHIFY_BACKEND", "elasticsearch")
+    monkeypatch.setenv("GRAPHIFY_ES_URL", "https://localhost:9200")
+    monkeypatch.setenv("GRAPHIFY_ES_USERNAME", "elastic_serverless")
+    monkeypatch.setenv("GRAPHIFY_ES_PASSWORD", "changeme")
+    monkeypatch.setenv("GRAPHIFY_ES_REPO_TAG", "acme/widgets")
+
+    from graphify.backends.elasticsearch.store import ElasticGraphStore
+
     graph_path = str(tmp_path / "graph.json")
-    with pytest.raises(RuntimeError, match="not yet available"):
-        get_backend(graph_path)
+    store, search_factory = get_backend(graph_path)
+    assert isinstance(store, ElasticGraphStore)

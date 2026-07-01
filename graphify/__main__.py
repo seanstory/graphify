@@ -2849,6 +2849,7 @@ def main() -> None:
         if len(sys.argv) < 3:
             print("Usage: graphify query \"<question>\" [--dfs] [--context C] [--budget N] [--graph path]", file=sys.stderr)
             sys.exit(1)
+        from graphify.backends.file_backend import TrigramTextSearch
         from graphify.serve import _query_graph_text
         from graphify.security import sanitize_label
         from networkx.readwrite import json_graph
@@ -2926,6 +2927,7 @@ def main() -> None:
         _result = _query_graph_text(
             G,
             question,
+            text_search=TrigramTextSearch(G),
             mode=_mode,
             depth=2,
             token_budget=budget,
@@ -4943,9 +4945,15 @@ def main() -> None:
         from graphify.analyze import god_nodes as _god_nodes, surprising_connections as _surprising
         dedup_backend = backend if dedup_llm else None
         if incremental_mode:
-            G = _build_merge(
+            from graphify.backends.select import get_backend
+
+            _store, _ = get_backend(existing_graph_path)
+            if _store.__class__.__name__ == "ElasticGraphStore":
+                purged = _store.purge_tombstones()
+                if purged:
+                    print(f"[graphify] purged {purged} old tombstone(s) from Elasticsearch", file=sys.stderr)
+            G = _store.apply_delta(
                 [merged],
-                graph_path=existing_graph_path,
                 prune_sources=deleted_files or None,
                 dedup=True,
                 dedup_llm_backend=dedup_backend,
