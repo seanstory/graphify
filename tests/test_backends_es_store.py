@@ -258,3 +258,38 @@ def test_apply_delta_recovers_from_occ_conflict_via_retry(monkeypatch):
     G = store.apply_delta(new_chunks, prune_sources=[])
     assert call_count["n"] == 2
     assert G.nodes["x"]["label"] == "X2"
+
+
+def test_apply_delta_raises_after_retries_exhausted(monkeypatch):
+    """A concurrent writer keeps winning every race — every bulk attempt
+    (initial + both retries) 409s. _write_with_occ_retry must not loop
+    forever: it should give up after retries_left is exhausted (2 retries,
+    so 3 total bulk() calls) and raise RuntimeError rather than silently
+    dropping the write.
+    """
+    client = _FakeClient()
+    client.seed("graphify-nodes", "acme/widgets:x", {"node_id": "x", "repo_tag": "acme/widgets", "label": "X",
+                                     "source_file": "x.py", "source_location": "L1", "deleted": False},
+                seq_no=5, primary_term=1)
+    store = ElasticGraphStore(client, "graphify", "acme/widgets")
+
+    call_count = {"n": 0}
+
+    def always_conflict_bulk(*, operations, **kwargs):
+        call_count["n"] += 1
+        items = []
+        i = 0
+        while i < len(operations):
+            meta = operations[i]
+            op_type, meta_body = next(iter(meta.items()))
+            items.append({op_type: {"_index": meta_body["_index"], "_id": meta_body["_id"], "status": 409,
+                                     "error": {"type": "version_conflict_engine_exception"}}})
+            i += 2
+        return {"errors": True, "items": items}
+
+    monkeypatch.setattr(client, "bulk", always_conflict_bulk)
+
+    new_chunks = [{"nodes": [{"id": "x", "label": "X2", "source_file": "x.py", "source_location": "L1"}], "edges": []}]
+    with pytest.raises(RuntimeError):
+        store.apply_delta(new_chunks, prune_sources=[])
+    assert call_count["n"] == 3
