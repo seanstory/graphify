@@ -83,3 +83,31 @@ pytest tests/ -q
 ```
 
 All tests are pure unit tests - no network calls, no file system side effects outside `tmp_path`.
+
+## Storage backends
+
+The graph can be persisted either as a local `graph.json` file (default) or
+in a shared Elasticsearch cluster, selected via `GRAPHIFY_BACKEND` in `.env`
+(see `.env.example`). Two interfaces in `graphify/backends/base.py` make this
+swappable:
+
+| Interface | Responsibility | File-backed impl | Elasticsearch impl |
+|-----------|----------------|-------------------|---------------------|
+| `GraphStore` | Load/persist the graph | `backends/file_backend.py::FileGraphStore` | `backends/elasticsearch/store.py::ElasticGraphStore` |
+| `TextSearch` | Resolve a question to seed node IDs | `backends/file_backend.py::TrigramTextSearch` | `backends/elasticsearch/search.py::ElasticTextSearch` |
+
+`graphify.backends.select.get_backend(graph_path)` is the single dispatch
+point — every consumer (`serve.py`, the CLI's `build`/`update` handlers)
+calls it once and is otherwise backend-agnostic. Every graph algorithm
+(BFS/DFS traversal, shortest path, community detection) operates on a plain
+`nx.Graph` regardless of which `GraphStore` produced it — backends never
+touch NetworkX's algorithms, only how the graph gets in and out of memory
+and how a natural-language question resolves to a starting node.
+
+The Elasticsearch backend adds: per-file optimistic concurrency (via ES's
+native `_seq_no`/`_primary_term`) so concurrent `graphify update` runs from
+different users don't clobber each other; soft-delete tombstones (with a
+configurable retention period, default 7 days) purged on each `graphify update`;
+and a background poll in `serve.py` (`GRAPHIFY_ES_POLL_INTERVAL`, default 60s)
+that checks a cheap per-repo meta document before paying the cost of reloading
+the graph.
