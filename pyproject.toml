@@ -13,6 +13,7 @@ requires-python = ">=3.10"
 dependencies = [
     "networkx>=3.4",
     "numpy>=1.21",
+    "python-dotenv>=1.0",
     "rapidfuzz>=3.0",
     "tree-sitter>=0.23.0,<0.26",
     "tree-sitter-python>=0.23,<0.26",
@@ -54,6 +55,7 @@ Issues = "https://github.com/safishamsi/graphify/issues"
 mcp = ["mcp", "starlette>=1.3.1"]
 neo4j = ["neo4j"]
 falkordb = ["falkordb"]
+es = ["elasticsearch>=9.0,<10.0"]
 pdf = ["pypdf>=6.12.0", "markdownify"]
 watch = ["watchdog"]
 svg = ["matplotlib", "numpy>=2.0; python_version >= '3.13'"]

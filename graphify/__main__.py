@@ -1,6 +1,11 @@
 """graphify CLI - `graphify install` sets up the Claude Code skill."""
 
 from __future__ import annotations
+
+from graphify.config import load_env
+
+load_env()
+
 import functools
 import json
 import os
