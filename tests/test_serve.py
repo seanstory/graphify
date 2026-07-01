@@ -266,7 +266,7 @@ def test_query_terms_strips_search_punctuation():
 
 
 def test_query_terms_filters_only_short_english_terms(monkeypatch):
-    import graphify.serve as serve_mod
+    import graphify.backends.file_backend as file_backend_mod
 
     class FakeJieba:
         def cut(self, text):
@@ -279,7 +279,7 @@ def test_query_terms_filters_only_short_english_terms(monkeypatch):
                 "a前": ["a", "前"],
             }[text]
 
-    monkeypatch.setattr(serve_mod, "_jieba", FakeJieba())
+    monkeypatch.setattr(file_backend_mod, "_jieba", FakeJieba())
     terms = _query_terms("前端 dependency 依赖 install 安装 to of 包管理器 项目约定 a前")
     assert terms == ["前端", "dependency", "依赖", "install", "安装", "包", "管理器", "包管理器", "项目", "约定", "项目约定", "前", "a前"]
 
@@ -694,14 +694,14 @@ def test_query_graph_text_context_filter_aliases_resolve():
 
 def test_query_terms_chinese_segments_with_cached_jieba(monkeypatch):
     """Chinese text should use the cached jieba module and keep the original term."""
-    import graphify.serve as serve_mod
+    import graphify.backends.file_backend as file_backend_mod
 
     class FakeJieba:
         def cut(self, text):
             assert text == "页面路由"
             return ["页面", "路由"]
 
-    monkeypatch.setattr(serve_mod, "_jieba", FakeJieba())
+    monkeypatch.setattr(file_backend_mod, "_jieba", FakeJieba())
     terms = _query_terms("页面路由")
     assert terms == ["页面", "路由", "页面路由"]
 
@@ -717,18 +717,18 @@ def test_query_terms_chinese_mixed():
 
 def test_query_terms_non_chinese_scripts_are_not_segmented():
     """Japanese kana and Hangul are kept as terms but not segmented as Chinese."""
-    import graphify.serve as serve_mod
+    import graphify.backends.file_backend as file_backend_mod
 
-    assert not serve_mod._has_chinese("かなカナ한글")
-    assert serve_mod._query_terms("かなカナ한글") == ["かなカナ한글"]
+    assert not file_backend_mod._has_chinese("かなカナ한글")
+    assert _query_terms("かなカナ한글") == ["かなカナ한글"]
 
 
 def test_query_terms_chinese_no_jieba_fallback(monkeypatch):
     """When jieba is not installed, fallback to character bigrams."""
-    import graphify.serve as serve_mod
+    import graphify.backends.file_backend as file_backend_mod
 
-    monkeypatch.setattr(serve_mod, "_jieba", None)
-    terms = serve_mod._query_terms("页面路由")
+    monkeypatch.setattr(file_backend_mod, "_jieba", None)
+    terms = _query_terms("页面路由")
     # bigram fallback: ["页面", "面路", "路由"] + original "页面路由"
     assert "页面" in terms
     assert "路由" in terms
