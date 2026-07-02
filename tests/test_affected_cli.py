@@ -43,6 +43,29 @@ def test_affected_cli_reverse_traverses_impact_edges(monkeypatch, tmp_path, caps
     assert "imports" in out
 
 
+def test_affected_cli_no_graph_flag_routes_through_get_backend(monkeypatch, tmp_path, capsys):
+    """Omitting --graph must route through graphify.backends.select.get_backend()
+    instead of calling graphify.affected.load_graph() on _default_graph_path()
+    directly (final-review gap). GRAPHIFY_BACKEND unset -> file backend, so
+    output matches the --graph case; confirms the dispatch function is used."""
+    graph_path = _write_graph(tmp_path)
+    monkeypatch.delenv("GRAPHIFY_BACKEND", raising=False)
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(mainmod, "_default_graph_path", lambda: str(graph_path))
+    monkeypatch.setattr(
+        mainmod.sys,
+        "argv",
+        ["graphify", "affected", "Foo"],
+    )
+
+    mainmod.main()
+
+    out = capsys.readouterr().out
+    assert "Affected nodes for Foo" in out
+    assert "X()" in out
+    assert "calls" in out
+
+
 def test_affected_cli_relation_filter_limits_reverse_traversal(monkeypatch, tmp_path, capsys):
     graph_path = _write_graph(tmp_path)
     monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)

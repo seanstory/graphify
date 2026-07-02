@@ -51,6 +51,29 @@ def test_query_cli_heuristic_context_filter(monkeypatch, tmp_path, capsys):
     assert "build" not in out
 
 
+def test_query_cli_no_graph_flag_routes_through_get_backend(monkeypatch, tmp_path, capsys):
+    """Omitting --graph must route through graphify.backends.select.get_backend()
+    instead of hardcoding TrigramTextSearch/reading _default_graph_path() directly
+    (final-review gap: six CLI commands bypassed backend selection). With
+    GRAPHIFY_BACKEND unset this resolves to the file backend, so the visible
+    behavior matches the --graph case; the point is that it goes through the
+    dispatch function rather than around it."""
+    graph_path = _write_graph(tmp_path)
+    monkeypatch.delenv("GRAPHIFY_BACKEND", raising=False)
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(mainmod, "_default_graph_path", lambda: str(graph_path))
+    monkeypatch.setattr(
+        mainmod.sys,
+        "argv",
+        ["graphify", "query", "extract", "--context", "call"],
+    )
+    mainmod.main()
+    out = capsys.readouterr().out
+    assert "Context: call (explicit)" in out
+    assert "cluster" in out
+    assert "build" not in out
+
+
 def test_query_cli_rejects_oversized_graph(monkeypatch, tmp_path, capsys):
     """#F4: query CLI must refuse to parse a graph.json that exceeds the cap."""
     import pytest

@@ -2858,7 +2858,8 @@ def main() -> None:
         question = sys.argv[2]
         use_dfs = "--dfs" in sys.argv
         budget = 2000
-        graph_path = _default_graph_path()
+        graph_path = None
+        explicit_graph = False
         context_filters: list[str] = []
         args = sys.argv[3:]
         i = 0
@@ -2885,49 +2886,66 @@ def main() -> None:
                 i += 1
             elif args[i] == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
+                explicit_graph = True
                 i += 2
             else:
                 i += 1
-        gp = Path(graph_path).resolve()
-        if not gp.exists():
-            print(f"error: graph file not found: {gp}", file=sys.stderr)
-            sys.exit(1)
-        if not gp.suffix == ".json":
-            print(f"error: graph file must be a .json file", file=sys.stderr)
-            sys.exit(1)
-        _enforce_graph_size_cap_or_exit(gp)
-        try:
-            import json as _json
-            import networkx as _nx
 
-            _raw = _json.loads(gp.read_text(encoding="utf-8"))
-            if "links" not in _raw and "edges" in _raw:
-                _raw = dict(_raw, links=_raw["edges"])
+        if explicit_graph:
+            # Explicit --graph: always read that literal file, regardless of
+            # GRAPHIFY_BACKEND. Unchanged from pre-backend-selection behavior.
+            gp = Path(graph_path).resolve()
+            if not gp.exists():
+                print(f"error: graph file not found: {gp}", file=sys.stderr)
+                sys.exit(1)
+            if not gp.suffix == ".json":
+                print(f"error: graph file must be a .json file", file=sys.stderr)
+                sys.exit(1)
+            _enforce_graph_size_cap_or_exit(gp)
             try:
-                G = json_graph.node_link_graph(_raw, edges="links")
-            except TypeError:
-                G = json_graph.node_link_graph(_raw)
-            try:
-                from graphify.build import graph_has_legacy_ids as _legacy
-                if _legacy(_raw.get("nodes", [])):
-                    print(
-                        "[graphify] note: this graph uses the pre-#1504 node-ID scheme; "
-                        "rebuild with `graphify extract --force` to get path-qualified IDs "
-                        "(fixes same-name-file collisions).",
-                        file=sys.stderr,
-                    )
-            except Exception:
-                pass
-        except Exception as exc:
-            print(f"error: could not load graph: {exc}", file=sys.stderr)
-            sys.exit(1)
+                import json as _json
+                import networkx as _nx
+
+                _raw = _json.loads(gp.read_text(encoding="utf-8"))
+                if "links" not in _raw and "edges" in _raw:
+                    _raw = dict(_raw, links=_raw["edges"])
+                try:
+                    G = json_graph.node_link_graph(_raw, edges="links")
+                except TypeError:
+                    G = json_graph.node_link_graph(_raw)
+                try:
+                    from graphify.build import graph_has_legacy_ids as _legacy
+                    if _legacy(_raw.get("nodes", [])):
+                        print(
+                            "[graphify] note: this graph uses the pre-#1504 node-ID scheme; "
+                            "rebuild with `graphify extract --force` to get path-qualified IDs "
+                            "(fixes same-name-file collisions).",
+                            file=sys.stderr,
+                        )
+                except Exception:
+                    pass
+            except Exception as exc:
+                print(f"error: could not load graph: {exc}", file=sys.stderr)
+                sys.exit(1)
+            text_search = TrigramTextSearch(G)
+            corpus_label = str(gp)
+        else:
+            # No --graph: honor GRAPHIFY_BACKEND so `query` doesn't silently
+            # fall back to a local graph.json that may not exist when the user
+            # has moved to the Elasticsearch backend.
+            from graphify.backends.select import get_backend
+
+            store, make_text_search = get_backend(_default_graph_path())
+            G = store.load()
+            text_search = make_text_search(G)
+            corpus_label = _default_graph_path()
         import time as _time
         _t0 = _time.perf_counter()
         _mode = "dfs" if use_dfs else "bfs"
         _result = _query_graph_text(
             G,
             question,
-            text_search=TrigramTextSearch(G),
+            text_search=text_search,
             mode=_mode,
             depth=2,
             token_budget=budget,
@@ -2936,7 +2954,7 @@ def main() -> None:
         querylog.log_query(
             kind="query",
             question=question,
-            corpus=str(gp),
+            corpus=corpus_label,
             result=_result,
             mode=_mode,
             depth=2,
@@ -2950,7 +2968,8 @@ def main() -> None:
             sys.exit(1)
         from graphify.affected import DEFAULT_AFFECTED_RELATIONS, format_affected, load_graph
         query = sys.argv[2]
-        graph_path = _default_graph_path()
+        graph_path = None
+        explicit_graph = False
         depth = 2
         relations: list[str] = []
         args = sys.argv[3:]
@@ -2958,9 +2977,11 @@ def main() -> None:
         while i < len(args):
             if args[i] == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
+                explicit_graph = True
                 i += 2
             elif args[i].startswith("--graph="):
                 graph_path = args[i].split("=", 1)[1]
+                explicit_graph = True
                 i += 1
             elif args[i] == "--depth" and i + 1 < len(args):
                 try:
@@ -2984,18 +3005,35 @@ def main() -> None:
                 i += 1
             else:
                 i += 1
-        gp = Path(graph_path).resolve()
-        if not gp.exists():
-            print(f"error: graph file not found: {gp}", file=sys.stderr)
-            sys.exit(1)
-        if not gp.suffix == ".json":
-            print("error: graph file must be a .json file", file=sys.stderr)
-            sys.exit(1)
-        try:
-            graph = load_graph(gp)
-        except Exception as exc:
-            print(f"error: could not load graph: {exc}", file=sys.stderr)
-            sys.exit(1)
+        if explicit_graph:
+            # Explicit --graph: always read that literal file, regardless of
+            # GRAPHIFY_BACKEND. Unchanged from pre-backend-selection behavior.
+            gp = Path(graph_path).resolve()
+            if not gp.exists():
+                print(f"error: graph file not found: {gp}", file=sys.stderr)
+                sys.exit(1)
+            if not gp.suffix == ".json":
+                print("error: graph file must be a .json file", file=sys.stderr)
+                sys.exit(1)
+            try:
+                graph = load_graph(gp)
+            except Exception as exc:
+                print(f"error: could not load graph: {exc}", file=sys.stderr)
+                sys.exit(1)
+        else:
+            # No --graph: honor GRAPHIFY_BACKEND so `affected` doesn't silently
+            # fall back to a local graph.json that may not exist when the user
+            # has moved to the Elasticsearch backend. `affected` never needs
+            # TextSearch — it does its own BFS/DFS-style traversal — so only
+            # the GraphStore half of get_backend()'s return value is used.
+            from graphify.backends.select import get_backend
+
+            store, _ = get_backend(_default_graph_path())
+            try:
+                graph = store.load()
+            except Exception as exc:
+                print(f"error: could not load graph: {exc}", file=sys.stderr)
+                sys.exit(1)
         print(
             format_affected(
                 graph,
@@ -3099,59 +3137,102 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        from graphify.serve import _score_nodes
         from networkx.readwrite import json_graph
         import networkx as _nx
 
         source_label = sys.argv[2]
         target_label = sys.argv[3]
-        graph_path = _default_graph_path()
+        graph_path = None
+        explicit_graph = False
         args = sys.argv[4:]
         for i, a in enumerate(args):
             if a == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
-        gp = Path(graph_path).resolve()
-        if not gp.exists():
-            print(f"error: graph file not found: {gp}", file=sys.stderr)
-            sys.exit(1)
-        _enforce_graph_size_cap_or_exit(gp)
-        _raw = json.loads(gp.read_text(encoding="utf-8"))
-        if "links" not in _raw and "edges" in _raw:
-            _raw = dict(_raw, links=_raw["edges"])
-        # Force directed so the renderer can recover stored caller→callee direction.
-        _raw = {**_raw, "directed": True}
-        try:
-            G = json_graph.node_link_graph(_raw, edges="links")
-        except TypeError:
-            G = json_graph.node_link_graph(_raw)
-        src_scored = _score_nodes(G, [t.lower() for t in source_label.split()])
-        tgt_scored = _score_nodes(G, [t.lower() for t in target_label.split()])
-        if not src_scored:
-            print(f"No node matching '{source_label}' found.", file=sys.stderr)
-            sys.exit(1)
-        if not tgt_scored:
-            print(f"No node matching '{target_label}' found.", file=sys.stderr)
-            sys.exit(1)
-        src_nid, tgt_nid = src_scored[0][1], tgt_scored[0][1]
-        # Ambiguity guard: when both queries resolve to the same node, the
-        # shortest path is trivially zero hops, which is almost never what the
-        # caller wanted (see bug #828).
-        if src_nid == tgt_nid:
-            print(
-                f"'{source_label}' and '{target_label}' both resolved to the same "
-                f"node '{src_nid}'. Use a more specific label or the exact node ID.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        for _name, _scored in (("source", src_scored), ("target", tgt_scored)):
-            if len(_scored) >= 2:
-                _top, _runner = _scored[0][0], _scored[1][0]
-                if _top > 0 and (_top - _runner) / _top < 0.10:
-                    print(
-                        f"warning: {_name} match was ambiguous "
-                        f"(top score {_top:g}, runner-up {_runner:g})",
-                        file=sys.stderr,
-                    )
+                explicit_graph = True
+
+        if explicit_graph:
+            # Explicit --graph: always read that literal file, regardless of
+            # GRAPHIFY_BACKEND, and keep the score-based ambiguity-warning
+            # check exactly as before — unchanged from pre-backend-selection
+            # behavior.
+            from graphify.serve import _score_nodes
+
+            gp = Path(graph_path).resolve()
+            if not gp.exists():
+                print(f"error: graph file not found: {gp}", file=sys.stderr)
+                sys.exit(1)
+            _enforce_graph_size_cap_or_exit(gp)
+            _raw = json.loads(gp.read_text(encoding="utf-8"))
+            if "links" not in _raw and "edges" in _raw:
+                _raw = dict(_raw, links=_raw["edges"])
+            # Force directed so the renderer can recover stored caller→callee direction.
+            _raw = {**_raw, "directed": True}
+            try:
+                G = json_graph.node_link_graph(_raw, edges="links")
+            except TypeError:
+                G = json_graph.node_link_graph(_raw)
+            src_scored = _score_nodes(G, [t.lower() for t in source_label.split()])
+            tgt_scored = _score_nodes(G, [t.lower() for t in target_label.split()])
+            if not src_scored:
+                print(f"No node matching '{source_label}' found.", file=sys.stderr)
+                sys.exit(1)
+            if not tgt_scored:
+                print(f"No node matching '{target_label}' found.", file=sys.stderr)
+                sys.exit(1)
+            src_nid, tgt_nid = src_scored[0][1], tgt_scored[0][1]
+            # Ambiguity guard: when both queries resolve to the same node, the
+            # shortest path is trivially zero hops, which is almost never what the
+            # caller wanted (see bug #828).
+            if src_nid == tgt_nid:
+                print(
+                    f"'{source_label}' and '{target_label}' both resolved to the same "
+                    f"node '{src_nid}'. Use a more specific label or the exact node ID.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            for _name, _scored in (("source", src_scored), ("target", tgt_scored)):
+                if len(_scored) >= 2:
+                    _top, _runner = _scored[0][0], _scored[1][0]
+                    if _top > 0 and (_top - _runner) / _top < 0.10:
+                        print(
+                            f"warning: {_name} match was ambiguous "
+                            f"(top score {_top:g}, runner-up {_runner:g})",
+                            file=sys.stderr,
+                        )
+        else:
+            # No --graph: honor GRAPHIFY_BACKEND so `path` doesn't silently
+            # fall back to a local graph.json that may not exist when the user
+            # has moved to the Elasticsearch backend. Label resolution goes
+            # through TextSearch.search(top_k=2) instead of _score_nodes()
+            # directly — TextSearch only returns ranked node IDs, not scores,
+            # so the score-based ambiguity-warning comparison above has no
+            # equivalent here and is dropped. This is not a special case for
+            # the ES backend specifically: it matches serve.py's
+            # _tool_shortest_path exactly, which already made this same
+            # accepted trade-off (Task 7) unconditionally, for both backends,
+            # once resolution moved behind the TextSearch interface.
+            from graphify.backends.select import get_backend
+
+            gp = Path(_default_graph_path()).resolve()
+            store, make_text_search = get_backend(_default_graph_path())
+            G = store.load()
+            text_search = make_text_search(G)
+            src_matches = text_search.search(source_label, top_k=2)
+            tgt_matches = text_search.search(target_label, top_k=2)
+            if not src_matches:
+                print(f"No node matching '{source_label}' found.", file=sys.stderr)
+                sys.exit(1)
+            if not tgt_matches:
+                print(f"No node matching '{target_label}' found.", file=sys.stderr)
+                sys.exit(1)
+            src_nid, tgt_nid = src_matches[0], tgt_matches[0]
+            if src_nid == tgt_nid:
+                print(
+                    f"'{source_label}' and '{target_label}' both resolved to the same "
+                    f"node '{src_nid}'. Use a more specific label or the exact node ID.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
         try:
             path_nodes = _nx.shortest_path(G.to_undirected(as_view=True), src_nid, tgt_nid)
         except (_nx.NetworkXNoPath, _nx.NodeNotFound):
@@ -3191,30 +3272,48 @@ def main() -> None:
         if len(sys.argv) < 3:
             print('Usage: graphify explain "<node>" [--graph path]', file=sys.stderr)
             sys.exit(1)
-        from graphify.serve import _find_node
         from networkx.readwrite import json_graph
 
         label = sys.argv[2]
-        graph_path = _default_graph_path()
+        graph_path = None
+        explicit_graph = False
         args = sys.argv[3:]
         for i, a in enumerate(args):
             if a == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
-        gp = Path(graph_path).resolve()
-        if not gp.exists():
-            print(f"error: graph file not found: {gp}", file=sys.stderr)
-            sys.exit(1)
-        _enforce_graph_size_cap_or_exit(gp)
-        _raw = json.loads(gp.read_text(encoding="utf-8"))
-        if "links" not in _raw and "edges" in _raw:
-            _raw = dict(_raw, links=_raw["edges"])
-        # Force directed so the renderer can recover stored caller→callee direction.
-        _raw = {**_raw, "directed": True}
-        try:
-            G = json_graph.node_link_graph(_raw, edges="links")
-        except TypeError:
-            G = json_graph.node_link_graph(_raw)
-        matches = _find_node(G, label)
+                explicit_graph = True
+
+        if explicit_graph:
+            # Explicit --graph: always read that literal file, regardless of
+            # GRAPHIFY_BACKEND. Unchanged from pre-backend-selection behavior.
+            from graphify.serve import _find_node
+
+            gp = Path(graph_path).resolve()
+            if not gp.exists():
+                print(f"error: graph file not found: {gp}", file=sys.stderr)
+                sys.exit(1)
+            _enforce_graph_size_cap_or_exit(gp)
+            _raw = json.loads(gp.read_text(encoding="utf-8"))
+            if "links" not in _raw and "edges" in _raw:
+                _raw = dict(_raw, links=_raw["edges"])
+            # Force directed so the renderer can recover stored caller→callee direction.
+            _raw = {**_raw, "directed": True}
+            try:
+                G = json_graph.node_link_graph(_raw, edges="links")
+            except TypeError:
+                G = json_graph.node_link_graph(_raw)
+            matches = _find_node(G, label)
+        else:
+            # No --graph: honor GRAPHIFY_BACKEND so `explain` doesn't silently
+            # fall back to a local graph.json that may not exist when the user
+            # has moved to the Elasticsearch backend.
+            from graphify.backends.select import get_backend
+
+            gp = Path(_default_graph_path()).resolve()
+            store, make_text_search = get_backend(_default_graph_path())
+            G = store.load()
+            text_search = make_text_search(G)
+            matches = text_search.find_node(label)
         if not matches:
             print(f"No node matching '{label}' found.")
             sys.exit(0)
@@ -3347,6 +3446,21 @@ def main() -> None:
                 sys.exit(1)
             i += 1
 
+        # NOTE: `diagnose` intentionally stays file-only and does NOT route
+        # through graphify.backends.select.get_backend(), unlike the other
+        # GRAPHIFY_BACKEND-aware commands in this file. diagnose_extraction()'s
+        # analysis (edge-collapse risk, duplicate/dangling-edge detection,
+        # same-endpoint variant grouping) operates on the RAW PRE-build()
+        # extraction dict shape ({"nodes": [...], "edges": [...]} before
+        # dedup/validation). ElasticGraphStore only ever stores POST-build()
+        # data — apply_delta() already runs build() (full dedup) before writing
+        # to ES — so reconstructing a "raw" dict from store.load()'s nx.Graph
+        # via node_link_data() would just re-serialize already-deduplicated
+        # data, making the diagnostic report vacuous for ES-backed graphs
+        # (nothing left to catch, since build() already resolved everything
+        # upstream before ES ever saw it). This is a permanent scope boundary,
+        # not a gap: `diagnose` is a pre-build validation tool, and ES data has
+        # no meaningful "pre-build" state to inspect.
         from graphify.diagnostics import (
             diagnose_file,
             format_diagnostic_json,
@@ -4270,8 +4384,6 @@ def main() -> None:
     elif cmd == "benchmark":
         from graphify.benchmark import run_benchmark, print_benchmark
 
-        graph_path = sys.argv[2] if len(sys.argv) > 2 else _default_graph_path()
-        _enforce_graph_size_cap_or_exit(Path(graph_path))
         # Try to load corpus_words from detect output
         corpus_words = None
         detect_path = Path(".graphify_detect.json")
@@ -4281,7 +4393,21 @@ def main() -> None:
                 corpus_words = detect_data.get("total_words")
             except Exception:
                 pass
-        result = run_benchmark(graph_path, corpus_words=corpus_words)
+        if len(sys.argv) > 2:
+            # Explicit path given: always read that literal file, regardless of
+            # GRAPHIFY_BACKEND. Unchanged from pre-backend-selection behavior.
+            graph_path = sys.argv[2]
+            _enforce_graph_size_cap_or_exit(Path(graph_path))
+            result = run_benchmark(graph_path, corpus_words=corpus_words)
+        else:
+            # No explicit path: honor GRAPHIFY_BACKEND so `benchmark` doesn't
+            # silently fall back to a local graph.json that may not exist when
+            # the user has moved to the Elasticsearch backend.
+            from graphify.backends.select import get_backend
+
+            store, _ = get_backend(_default_graph_path())
+            G = store.load()
+            result = run_benchmark(corpus_words=corpus_words, graph=G)
         print_benchmark(result)
 
     elif cmd == "global":
@@ -4946,9 +5072,10 @@ def main() -> None:
         dedup_backend = backend if dedup_llm else None
         if incremental_mode:
             from graphify.backends.select import get_backend
+            from graphify.backends.elasticsearch.store import ElasticGraphStore
 
             _store, _ = get_backend(existing_graph_path)
-            if _store.__class__.__name__ == "ElasticGraphStore":
+            if isinstance(_store, ElasticGraphStore):
                 _tombstone_days = int(os.environ.get("GRAPHIFY_ES_TOMBSTONE_DAYS", "7"))
                 purged = _store.purge_tombstones(tombstone_days=_tombstone_days)
                 if purged:

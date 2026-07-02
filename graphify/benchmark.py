@@ -89,24 +89,35 @@ def run_benchmark(
     graph_path: str | None = None,
     corpus_words: int | None = None,
     questions: list[str] | None = None,
+    graph: nx.Graph | None = None,
 ) -> dict:
     """Measure token reduction: corpus tokens vs graphify query tokens.
 
     Args:
-        graph_path: path to the built graph
+        graph_path: path to the built graph; ignored when `graph` is given.
+            Retained (rather than required) so existing file-backend callers
+            and tests that pass a path keep working unchanged.
         corpus_words: total word count from detect() output; if None, estimated from graph
         questions: list of questions to benchmark; defaults to _SAMPLE_QUESTIONS
+        graph: an already-loaded nx.Graph. When given, `graph_path` is not read
+            at all — lets callers (e.g. the CLI, when routed through
+            graphify.backends.select.get_backend()) supply a graph obtained
+            from any backend (file or Elasticsearch), not just a local
+            graph.json file.
 
     Returns dict with: corpus_tokens, avg_query_tokens, reduction_ratio, per_question
     """
-    graph_path = graph_path or _default_graph_json()
-    from graphify.security import check_graph_file_size_cap
-    check_graph_file_size_cap(Path(graph_path))
-    data = json.loads(Path(graph_path).read_text(encoding="utf-8"))
-    try:
-        G = json_graph.node_link_graph(data, edges="links")
-    except TypeError:
-        G = json_graph.node_link_graph(data)
+    if graph is not None:
+        G = graph
+    else:
+        graph_path = graph_path or _default_graph_json()
+        from graphify.security import check_graph_file_size_cap
+        check_graph_file_size_cap(Path(graph_path))
+        data = json.loads(Path(graph_path).read_text(encoding="utf-8"))
+        try:
+            G = json_graph.node_link_graph(data, edges="links")
+        except TypeError:
+            G = json_graph.node_link_graph(data)
 
     if corpus_words is None:
         # Rough estimate: each node label is ~3 words, plus source context

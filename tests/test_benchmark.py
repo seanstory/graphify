@@ -64,6 +64,33 @@ def test_run_benchmark_returns_reduction(tmp_path):
     assert "reduction_ratio" in result
     assert result["reduction_ratio"] > 1.0
 
+
+def test_run_benchmark_accepts_preloaded_graph_without_reading_a_path():
+    """final-review gap: `graphify benchmark` (no explicit path arg) must be
+    able to hand run_benchmark an nx.Graph obtained from
+    graphify.backends.select.get_backend() — which may be the Elasticsearch
+    backend, with no local graph.json file to read at all. The `graph=`
+    kwarg must fully bypass graph_path/file I/O."""
+    G = _make_graph()
+    result = run_benchmark(corpus_words=10_000, graph=G)
+    assert "reduction_ratio" in result
+    assert result["nodes"] == G.number_of_nodes()
+    assert result["edges"] == G.number_of_edges()
+
+
+def test_run_benchmark_graph_kwarg_takes_precedence_over_graph_path(tmp_path):
+    """If both are somehow given, the in-memory graph wins and graph_path is
+    never read — guards against a future refactor silently re-introducing a
+    file read when `graph` is supplied."""
+    on_disk = nx.Graph()
+    on_disk.add_node("only_on_disk", label="only_on_disk", source_file="x.py", community=0)
+    graph_file = tmp_path / "graph.json"
+    _write_graph(on_disk, graph_file)
+
+    in_memory = _make_graph()
+    result = run_benchmark(str(graph_file), corpus_words=10_000, graph=in_memory)
+    assert result["nodes"] == in_memory.number_of_nodes()
+
 def test_run_benchmark_corpus_tokens_proportional(tmp_path):
     G = _make_graph()
     graph_file = tmp_path / "graph.json"

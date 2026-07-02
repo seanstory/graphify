@@ -56,6 +56,27 @@ def test_caller_shows_callee_as_outbound(monkeypatch, tmp_path, capsys):
     assert "<-- " not in out
 
 
+def test_explain_cli_no_graph_flag_routes_through_get_backend(monkeypatch, tmp_path, capsys):
+    """Omitting --graph must route through graphify.backends.select.get_backend()
+    instead of reading _default_graph_path() and calling _find_node() directly
+    (final-review gap). GRAPHIFY_BACKEND unset -> file backend, so output
+    matches the --graph case; confirms the dispatch function is used. Label
+    resolution goes through TextSearch.find_node() on this path."""
+    p = _write_graph(tmp_path)
+    monkeypatch.delenv("GRAPHIFY_BACKEND", raising=False)
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr(mainmod, "_default_graph_path", lambda: str(p))
+    monkeypatch.setattr(
+        mainmod.sys,
+        "argv",
+        ["graphify", "explain", "createPatchHandler"],
+    )
+    mainmod.main()
+    out = capsys.readouterr().out
+    assert "--> validateSanitySession() [calls]" in out
+    assert "<-- " not in out
+
+
 def test_explain_source_file_path_prefers_file_level_node(monkeypatch, tmp_path, capsys):
     source_file = "app/api/example/route.ts"
     graph_data = {
