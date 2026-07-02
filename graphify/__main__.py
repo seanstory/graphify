@@ -105,6 +105,51 @@ class _StageTimer:
             print(f"[graphify timing] total: {self._now() - self.start:.1f}s", file=sys.stderr)
 
 
+def _resolve_backend_graph(*, need_text_search: bool = True):
+    """Shared no-``--graph`` resolution for query/affected/path/explain.
+
+    Centralizes the piece of each command's fallback branch that is truly
+    identical: resolve the default graph path to an absolute string (for
+    query-log ``corpus`` fields), dispatch through
+    ``graphify.backends.select.get_backend()`` so ``GRAPHIFY_BACKEND`` is
+    honored, and load the graph with a clean CLI-style error (``error: could
+    not load graph: {exc}`` + ``sys.exit(1)``) instead of letting a backend
+    exception surface as a raw traceback.
+
+    Both ``get_backend()`` and ``store.load()`` are covered by the same
+    guard: live verification against a real Elasticsearch cluster showed that
+    a bad-credentials/connection failure is actually raised by
+    ``get_backend()`` itself (it eagerly pings the cluster while constructing
+    the client), not by ``store.load()`` — so guarding only ``load()`` (as
+    ``affected``'s pre-existing code did) would still let that specific,
+    realistic failure mode escape as a raw traceback.
+
+    Only used for the *no* ``--graph`` branch. The explicit-``--graph``
+    branch of each command reads that literal file directly and is
+    intentionally left alone (different error messages, size-cap checks, and
+    per-command extras like the legacy-ID-detection print in ``query`` or the
+    ambiguity warning in ``path`` that don't apply uniformly).
+
+    Returns ``(G, make_text_search, corpus_label)``. ``make_text_search`` is
+    the raw callable from ``get_backend()`` (``None`` when
+    ``need_text_search`` is False, e.g. for ``affected``, which never does
+    text search) — callers that need it still invoke
+    ``make_text_search(G)`` themselves, since what they do with the resulting
+    ``TextSearch`` differs per command (``_query_graph_text``,
+    ``text_search.search()``, ``text_search.find_node()``).
+    """
+    from graphify.backends.select import get_backend
+
+    corpus_label = str(Path(_default_graph_path()).resolve())
+    try:
+        store, make_text_search = get_backend(_default_graph_path())
+        G = store.load()
+    except Exception as exc:
+        print(f"error: could not load graph: {exc}", file=sys.stderr)
+        sys.exit(1)
+    return G, (make_text_search if need_text_search else None), corpus_label
+
+
 def _enforce_graph_size_cap_or_exit(gp: Path) -> None:
     """Reject oversized graph files before parsing (CLI exit-on-fail flavor).
 
@@ -2933,12 +2978,8 @@ def main() -> None:
             # No --graph: honor GRAPHIFY_BACKEND so `query` doesn't silently
             # fall back to a local graph.json that may not exist when the user
             # has moved to the Elasticsearch backend.
-            from graphify.backends.select import get_backend
-
-            store, make_text_search = get_backend(_default_graph_path())
-            G = store.load()
+            G, make_text_search, corpus_label = _resolve_backend_graph()
             text_search = make_text_search(G)
-            corpus_label = _default_graph_path()
         import time as _time
         _t0 = _time.perf_counter()
         _mode = "dfs" if use_dfs else "bfs"
@@ -3026,14 +3067,7 @@ def main() -> None:
             # has moved to the Elasticsearch backend. `affected` never needs
             # TextSearch — it does its own BFS/DFS-style traversal — so only
             # the GraphStore half of get_backend()'s return value is used.
-            from graphify.backends.select import get_backend
-
-            store, _ = get_backend(_default_graph_path())
-            try:
-                graph = store.load()
-            except Exception as exc:
-                print(f"error: could not load graph: {exc}", file=sys.stderr)
-                sys.exit(1)
+            graph, _, _ = _resolve_backend_graph(need_text_search=False)
         print(
             format_affected(
                 graph,
@@ -3211,11 +3245,7 @@ def main() -> None:
             # _tool_shortest_path exactly, which already made this same
             # accepted trade-off (Task 7) unconditionally, for both backends,
             # once resolution moved behind the TextSearch interface.
-            from graphify.backends.select import get_backend
-
-            gp = Path(_default_graph_path()).resolve()
-            store, make_text_search = get_backend(_default_graph_path())
-            G = store.load()
+            G, make_text_search, gp = _resolve_backend_graph()
             text_search = make_text_search(G)
             src_matches = text_search.search(source_label, top_k=2)
             tgt_matches = text_search.search(target_label, top_k=2)
@@ -3307,11 +3337,7 @@ def main() -> None:
             # No --graph: honor GRAPHIFY_BACKEND so `explain` doesn't silently
             # fall back to a local graph.json that may not exist when the user
             # has moved to the Elasticsearch backend.
-            from graphify.backends.select import get_backend
-
-            gp = Path(_default_graph_path()).resolve()
-            store, make_text_search = get_backend(_default_graph_path())
-            G = store.load()
+            G, make_text_search, gp = _resolve_backend_graph()
             text_search = make_text_search(G)
             matches = text_search.find_node(label)
         if not matches:
