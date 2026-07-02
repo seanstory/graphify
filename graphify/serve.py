@@ -384,9 +384,10 @@ def _build_server(graph_path: str):
         raise ImportError('mcp not installed. Run: pip install "graphifyy[mcp]"') from e
 
     from graphify.backends.select import get_backend
+    from graphify.backends.elasticsearch.store import ElasticGraphStore
 
     store, make_text_search = get_backend(graph_path)
-    is_es_backend = store.__class__.__name__ == "ElasticGraphStore"
+    is_es_backend = isinstance(store, ElasticGraphStore)
 
     if is_es_backend:
         _es_reloader = _make_es_reloader(store)
