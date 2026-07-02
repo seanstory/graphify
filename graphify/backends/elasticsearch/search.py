@@ -4,8 +4,19 @@ the trigram/IDF scorer for the Elasticsearch backend.
 from __future__ import annotations
 
 
-def _repo_filter(repo_tag: str) -> dict:
-    return {"term": {"repo_tag": repo_tag}}
+def _repo_filter(repo_tag: str) -> list[dict]:
+    """Filter clauses scoping a query to a repo's live (non-deleted) docs.
+
+    Always include the `deleted: False` term alongside `repo_tag` — nodes/
+    edges are soft-deleted (`deleted: True`) on prune/replace and only hard-
+    deleted later by purge_tombstones(), so any query that omits this filter
+    will keep returning tombstoned docs' node_ids for up to
+    GRAPHIFY_ES_TOMBSTONE_DAYS days after their source file was removed.
+    graphify/serve.py then feeds those ids straight into nx BFS/DFS, which
+    raises NetworkXError since ElasticGraphStore.load() excludes deleted docs
+    from the in-memory graph.
+    """
+    return [{"term": {"repo_tag": repo_tag}}, {"term": {"deleted": False}}]
 
 
 class ElasticTextSearch:
