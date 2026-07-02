@@ -4949,7 +4949,8 @@ def main() -> None:
 
             _store, _ = get_backend(existing_graph_path)
             if _store.__class__.__name__ == "ElasticGraphStore":
-                purged = _store.purge_tombstones()
+                _tombstone_days = int(os.environ.get("GRAPHIFY_ES_TOMBSTONE_DAYS", "7"))
+                purged = _store.purge_tombstones(tombstone_days=_tombstone_days)
                 if purged:
                     print(f"[graphify] purged {purged} old tombstone(s) from Elasticsearch", file=sys.stderr)
             G = _store.apply_delta(

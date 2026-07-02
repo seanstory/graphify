@@ -106,8 +106,9 @@ and how a natural-language question resolves to a starting node.
 
 The Elasticsearch backend adds: per-file optimistic concurrency (via ES's
 native `_seq_no`/`_primary_term`) so concurrent `graphify update` runs from
-different users don't clobber each other; soft-delete tombstones (with a
-configurable retention period, default 7 days) purged on each `graphify update`;
+different users don't clobber each other; soft-delete tombstones purged on
+each `graphify update` (only when the Elasticsearch backend is active), with
+a configurable retention period (`GRAPHIFY_ES_TOMBSTONE_DAYS`, default 7 days);
 and a background poll in `serve.py` (`GRAPHIFY_ES_POLL_INTERVAL`, default 60s)
 that checks a cheap per-repo meta document before paying the cost of reloading
 the graph.
