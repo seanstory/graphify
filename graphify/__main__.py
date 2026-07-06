@@ -4428,12 +4428,11 @@ def main() -> None:
         else:
             # No explicit path: honor GRAPHIFY_BACKEND so `benchmark` doesn't
             # silently fall back to a local graph.json that may not exist when
-            # the user has moved to the Elasticsearch backend.
-            from graphify.backends.select import get_backend
-
-            store, _ = get_backend(_default_graph_path())
-            G = store.load()
-            result = run_benchmark(corpus_words=corpus_words, graph=G)
+            # the user has moved to the Elasticsearch backend. `benchmark`
+            # never needs TextSearch, so only the GraphStore half of
+            # get_backend()'s return value is used.
+            graph, _, _ = _resolve_backend_graph(need_text_search=False)
+            result = run_benchmark(corpus_words=corpus_words, graph=graph)
         print_benchmark(result)
 
     elif cmd == "global":

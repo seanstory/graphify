@@ -48,3 +48,27 @@ def test_benchmark_cli_no_path_arg_routes_through_get_backend(monkeypatch, tmp_p
     mainmod.main()
     out = capsys.readouterr().out
     assert "reduction" in out.lower()
+
+
+def test_benchmark_cli_no_path_backend_failure_is_clean_error(monkeypatch, tmp_path, capsys):
+    """When the positional graph path is omitted and the configured backend's
+    get_backend()/store.load() raises (e.g. an Elasticsearch connection
+    failure), `benchmark` must print a clean `error: could not load graph:
+    ...` message and exit non-zero — not let the exception propagate as a
+    raw traceback. Regression test for the gap where benchmark's no-path
+    branch called get_backend()/store.load() unguarded instead of going
+    through `_resolve_backend_graph`."""
+    import pytest
+
+    def _boom(graph_path):
+        raise RuntimeError("Cannot reach Elasticsearch at 'https://localhost:9200': simulated auth failure")
+
+    monkeypatch.setattr(mainmod, "_check_skill_version", lambda _: None)
+    monkeypatch.setattr("graphify.backends.select.get_backend", _boom)
+    monkeypatch.setattr(mainmod.sys, "argv", ["graphify", "benchmark"])
+    with pytest.raises(SystemExit) as excinfo:
+        mainmod.main()
+    assert excinfo.value.code != 0
+    err = capsys.readouterr().err
+    assert "error: could not load graph:" in err
+    assert "simulated auth failure" in err
